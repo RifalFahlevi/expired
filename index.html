@@ -5,6 +5,11 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#2457ff">
 <title>StockFlow</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="StockFlow">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
@@ -80,12 +85,32 @@ input{transition:border-color .15s,box-shadow .15s}input:focus{border-color:var(
   .bar input{max-width:560px}
   form{padding:22px;gap:16px}
 }
+
+.dwrap{position:relative;display:block}.dwrap #wExp{padding-right:48px}
+.cal{position:absolute;right:6px;top:50%;transform:translateY(-50%);border:0;background:none;font-size:18px;padding:6px;line-height:1}
+#wPick{position:absolute;inset:0;opacity:0;pointer-events:none}
+.keep{display:flex;align-items:center;gap:10px;font-weight:500;cursor:pointer}.keep input{width:18px;height:18px;accent-color:var(--acc)}
+@keyframes in{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+.stats.enter .stat,.list.enter>*{animation:in .3s cubic-bezier(.2,.7,.2,1) both;animation-delay:calc(var(--i,0)*32ms)}
+@keyframes out{to{opacity:0;transform:translateX(26px) scale(.97)}}
+.item.out{animation:out .22s ease forwards;pointer-events:none}
+@keyframes flash{0%{background:var(--accbg);box-shadow:0 0 0 3px var(--acc)}100%{background:var(--card);box-shadow:0 0 0 0 transparent}}
+.item.flash{animation:flash 1.2s ease}
+.btn.saved{background:var(--ok)}
+@keyframes pop{from{opacity:0;transform:scale(.94) translateY(6px)}to{opacity:1;transform:none}}
+dialog[open]{animation:pop .2s cubic-bezier(.2,.8,.2,1)}
+@keyframes fade{from{opacity:0}}dialog[open]::backdrop{animation:fade .2s}
+@keyframes spin{to{transform:rotate(360deg)}}
+.sync.spin::before{content:'';display:inline-block;width:11px;height:11px;border:2px solid #fff;border-right-color:transparent;border-radius:50%;margin-right:8px;vertical-align:-1px;animation:spin .7s linear infinite}
+.lg{display:grid;gap:10px}
+dialog{margin:auto;max-height:90vh;overflow:auto}
+.info{min-width:0;overflow-wrap:anywhere}.item{scroll-margin-top:150px}
 </style>
 </head>
 <body>
 <header class="top">
   <div class="row">
-    <div class="brand">StockFlow<small>Logistik Center</small></div>
+    <div class="brand">ExpiredFlow<small>Logistik Center</small></div>
     <div class="seg" role="group" aria-label="Peran">
       <button data-role="staff" aria-pressed="true">Staf</button><button data-role="admin" aria-pressed="false">Admin</button>
     </div>
@@ -96,9 +121,10 @@ input{transition:border-color .15s,box-shadow .15s}input:focus{border-color:var(
 <main>
   <div class="stats" id="stats"></div>
   <form id="form" novalidate hidden>
-    <label>ID barang<input id="wId" autocomplete="off" placeholder="Ketik atau scan ID"></label>
+    <label>ID barang<input id="wId" autocomplete="off" inputmode="numeric" enterkeyhint="next" placeholder="Ketik atau scan ID"></label>
     <label>Nama produk<input id="wNama" readonly placeholder="Terisi otomatis"></label>
-    <label>Tanggal expired<input id="wExp" type="date"></label>
+    <label>Tanggal expired<span class="dwrap"><input id="wExp" inputmode="numeric" enterkeyhint="done" autocomplete="off" placeholder="ketik 150327 atau 15032027" maxlength="10"><button type="button" class="cal" id="cal" aria-label="Pilih dari kalender">📅</button><input type="date" id="wPick" tabindex="-1" aria-hidden="true"></span></label>
+    <label class="keep full"><input type="checkbox" id="keepDate"> Pakai tanggal yang sama untuk barang berikutnya</label>
     <div id="hint" class="full" aria-live="polite"></div>
     <button class="btn full" id="save" type="submit">Simpan ke rak</button>
   </form>
@@ -111,18 +137,21 @@ input{transition:border-color .15s,box-shadow .15s}input:focus{border-color:var(
 
 <script>
 const CFG={
-  API_URL:'https://script.google.com/macros/s/AKfycbx4JDWTTIapFdQ-jfzo8OYWRxOfLuAbAd3f_s_YV9ogUhQBSlcUQRprhsHV1fGe5eTrlw/exec',
+  API_URL:'https://script.google.com/macros/s/AKfycbyhUg-mNwLaLPxlA236sAyAS4YpHGE6KqNCSwQOSBRnMSzir00VBx3ZUG2fbMV_mVKz9g/exec',
   TOKEN:'',      // isi sama dengan TOKEN di Code.gs (kosongkan jika tidak dipakai)
-  ADMIN_PIN:'',  // isi PIN untuk membuka mode Admin (kosongkan jika tidak dipakai)
   WARN_DAYS:90
 };
 const BULAN=['Januari','Februari','Maret','April','Mei','Juni','Juli','Agustus','September','Oktober','November','Desember'];
 const TABS={staff:[['input','Input barang'],['pull','Daftar tarik']],admin:[['all','Semua stok'],['logs','Laporan retur']]};
 const $=s=>document.querySelector(s);
+const auth=()=>{try{return JSON.parse(sessionStorage.sf_auth||'null')}catch(e){return null}};
+const adminQS=()=>{const a=role==='admin'?auth():null;return a?`&au=${encodeURIComponent(a.u)}&ap=${encodeURIComponent(a.p)}`:''};
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let inv=[],logs=[],master=new Map(),role=localStorage.sf_role||'staff',view=TABS[role]?TABS[role][0][0]:'all',loaded=false,loadErr='',busy=false,demo=false,limit=60;
-if(role==='admin'&&CFG.ADMIN_PIN&&sessionStorage.sf_pin!=='1')role='staff';
+if(role==='admin'&&!auth())role='staff';
 view=TABS[role][0][0];
+let pending=0,flashKey='',animateNext=true;const statPrev={},draft={};
+const buzz=()=>{try{navigator.vibrate&&navigator.vibrate(12)}catch(e){}};
 
 function parseDate(s){s=String(s||'').trim();let m=s.match(/^(\d{1,2})-(\d{1,2})-(\d{4})$/);if(m)return new Date(+m[3],+m[2]-1,+m[1]);m=s.match(/^(\d{4})-(\d{2})-(\d{2})/);return m?new Date(+m[1],+m[2]-1,+m[3]):null}
 const fmtDate=s=>{const d=parseDate(s);return d?`${d.getDate()} ${BULAN[d.getMonth()]} ${d.getFullYear()}`:'Belum ada tanggal'};
@@ -140,9 +169,17 @@ const due=i=>{const n=daysLeft(i.tgl_expired);return n!==null&&n<=CFG.WARN_DAYS}
 function toast(m){const t=$('#toast');t.textContent=m;t.classList.add('show');clearTimeout(toast.id);toast.id=setTimeout(()=>t.classList.remove('show'),2800)}
 function ask(title,msg,yes='Lanjut',o={}){return new Promise(r=>{
   const d=$('#dlg');$('#dT').textContent=title;$('#dM').textContent=msg;$('#dX').innerHTML=o.input?'<input id="dI" type="password" inputmode="numeric" autocomplete="off" aria-label="PIN">':'';
-  $('#yes').textContent=yes;$('#yes').className='btn'+(o.danger?' danger':'');d.showModal();if(o.input)$('#dI').focus();
-  const done=v=>{const val=o.input?$('#dI').value:v;d.close();$('#yes').onclick=$('#no').onclick=null;r(v?val||true:false)};
-  $('#yes').onclick=()=>done(true);$('#no').onclick=()=>done(false);
+  $('#yes').textContent=yes;$('#yes').className='btn'+(o.danger?' danger':'');d.showModal();if(o.input)$('#dI').focus();else $('#yes').focus();
+  const done=v=>{const val=o.input?$('#dI').value:v;d.close();$('#yes').onclick=$('#no').onclick=d.oncancel=null;r(v?val||true:false)};
+  $('#yes').onclick=()=>done(true);$('#no').onclick=()=>done(false);d.oncancel=()=>done(false);
+})}
+function loginDialog(){return new Promise(res=>{
+  const d=$('#dlg');$('#dT').textContent='Masuk sebagai Admin';$('#dM').textContent='Masukkan user dan password admin.';
+  $('#dX').innerHTML='<div class="lg"><input id="lgU" inputmode="numeric" autocomplete="username" placeholder="User" aria-label="User"><input id="lgP" type="password" autocomplete="current-password" placeholder="Password" aria-label="Password"></div>';
+  $('#yes').textContent='Masuk';$('#yes').className='btn';d.showModal();$('#lgU').focus();
+  const done=v=>{const out=v?{u:$('#lgU').value.trim(),p:$('#lgP').value}:null;d.close();$('#yes').onclick=$('#no').onclick=d.onkeydown=d.oncancel=null;res(out)};
+  $('#yes').onclick=()=>done(true);$('#no').onclick=()=>done(false);d.oncancel=()=>done(false);
+  d.onkeydown=e=>{if(e.key==='Enter'&&e.target.tagName==='INPUT'){e.preventDefault();done(true)}};
 })}
 function loadDemo(){
   const d=n=>{const t=new Date();t.setDate(t.getDate()+n);return `${String(t.getDate()).padStart(2,'0')}-${String(t.getMonth()+1).padStart(2,'0')}-${t.getFullYear()}`};
@@ -155,26 +192,34 @@ function loadDemo(){
 }
 async function post(body){
   if(demo)throw new Error('Mode contoh tidak menyimpan data');
-  const r=await fetch(CFG.API_URL,{method:'POST',body:JSON.stringify({...body,token:CFG.TOKEN})});
+  const r=await fetch(CFG.API_URL,{method:'POST',body:JSON.stringify({token:CFG.TOKEN,...(role==='admin'&&auth()?{au:auth().u,ap:auth().p}:{}),...body})});
   const d=await r.json().catch(()=>({}));
   if(!r.ok||d.error)throw new Error(d.error||r.status);
+  return d;
+}
+// Server mengirim balik data terbaru setelah ADD / PULL_ITEM / CLEAR_LOGS; pakai langsung.
+function applyState(d){
+  if(!d||!d.inventory)return false;
+  inv=d.inventory;logs=d.logs||logs;
+  try{localStorage.sf_cache=JSON.stringify({u:CFG.API_URL,inv,logs:[],master:[...master.values()]})}catch(e){}
+  return true;
 }
 
 async function load(quiet){
   if(demo)return render();
-  $('#refresh').disabled=true;$('#refresh').textContent='Memuat…';
+  if(quiet!=='auto'){$('#refresh').disabled=true;$('#refresh').textContent='Memuat…';$('#refresh').classList.add('spin')}
   try{
-    const r=await fetch(CFG.API_URL+'?t='+Date.now()+(CFG.TOKEN?'&token='+encodeURIComponent(CFG.TOKEN):''));
+    const r=await fetch(CFG.API_URL+'?t='+Date.now()+(CFG.TOKEN?'&token='+encodeURIComponent(CFG.TOKEN):'')+adminQS());
     if(!r.ok)throw new Error(r.status);
     const txt=await r.text();let d;
     try{d=JSON.parse(txt)}catch(_){throw new Error('Respons bukan JSON. Cek akses deployment dan fungsi doGet')}
     if(d.error)throw new Error(d.error);
     inv=d.inventory||[];logs=d.logs||[];master.clear();
     (d.master||[]).forEach(m=>master.set(String(m.item_id).trim().toLowerCase(),m));
-    loadErr='';localStorage.sf_cache=JSON.stringify({inv,logs,master:[...master.values()]});
-    if(!quiet)toast('Data diperbarui');
-  }catch(e){console.error(e);loadErr=e.message;toast('Gagal sinkron: '+e.message)}
-  finally{loaded=true;$('#refresh').disabled=false;$('#refresh').textContent='Sinkron';render();lookup()}
+    loadErr='';localStorage.sf_cache=JSON.stringify({u:CFG.API_URL,inv,logs:[],master:[...master.values()]});
+    if(quiet===undefined)toast('Data diperbarui');
+  }catch(e){console.error(e);loadErr=e.message;if(quiet!=='auto')toast('Gagal sinkron: '+e.message)}
+  finally{loaded=true;$('#refresh').disabled=false;$('#refresh').textContent='Sinkron';$('#refresh').classList.remove('spin');render();lookup()}
 }
 
 function drawTabs(){
@@ -190,8 +235,15 @@ function adminProducts(){
   inv.forEach(i=>{if(!m.has(k(i.item_id)))m.set(k(i.item_id),{item_id:i.item_id,produk:i.produk,vendor:i.vendor,e:[]});m.get(k(i.item_id)).e.push(i)});
   return [...m.values()];
 }
+function afterRender(anim){
+  const L=$('#list');
+  L.classList.toggle('enter',anim);
+  [...L.children].forEach((el,i)=>el.style.setProperty('--i',Math.min(i,10)));
+  if(flashKey){const el=[...L.children].find(c=>c.dataset&&c.dataset.k===flashKey);if(el){el.classList.add('flash');el.scrollIntoView({block:'nearest',behavior:'smooth'})}flashKey=''}
+  animateNext=false;
+}
 function render(){
-  drawTabs();
+  drawTabs();const anim=animateNext;
   $('#form').hidden=!(role==='staff'&&view==='input');
   $('#export').hidden=view!=='logs';
   const q=$('#q').value.trim().toLowerCase(),L=$('#list');
@@ -201,12 +253,17 @@ function render(){
     ?stat(logs.length,'Laporan')+stat(logs.reduce((s,l)=>s+(Number(qtyOf(l))||0),0),'Total pcs ditarik','bad')+stat(new Set(logs.map(l=>l.vendor)).size,'Vendor')
     :role==='admin'?stat(prods.length,'Produk master')+stat(prods.filter(p=>p.e.length).length,'Ada di rak')+stat(inv.filter(due).length,'Perlu ditarik','bad')
     :stat(inv.length,'Barang di rak')+stat(soon,`Expired ≤${CFG.WARN_DAYS} hari`,'warn')+stat(expired,'Sudah lewat','bad');
+  $('#stats').classList.toggle('enter',anim);
+  document.querySelectorAll('#stats .stat').forEach((el,i)=>{
+    el.style.setProperty('--i',i);const b=el.querySelector('b'),to=+b.textContent,lb=el.querySelector('span').textContent,from=statPrev[lb]??0;statPrev[lb]=to;
+    if(from!==to&&!matchMedia('(prefers-reduced-motion:reduce)').matches){const t0=performance.now();(function f(t){const p=Math.min(1,(t-t0)/450);b.textContent=Math.round(from+(to-from)*(1-Math.pow(1-p,3)));if(p<1)requestAnimationFrame(f)})(t0)}
+  });
   if(!loaded){L.innerHTML='<div class="skel"></div><div class="skel"></div><div class="skel"></div>';return}
   const match=x=>!q||String(x.produk||'').toLowerCase().includes(q)||String(x.item_id||'').toLowerCase().includes(q);
   let rows,html;
   if(view==='logs'){
     rows=logs.filter(match);
-    html=rows.map(l=>`<article class="item"><i class="dot bad"></i><div class="info"><b>${esc(l.produk)}</b><small>${esc(l.vendor)}</small><small>Exp ${esc(fmtDate(l.tgl_expired))} · ditarik ${esc(l.waktu_tarik||'-')}</small></div><div class="qty">Qty<b>${esc(qtyOf(l))}</b></div></article>`).join('');
+    html=rows.map(l=>`<article class="item"><i class="dot bad"></i><div class="info"><b>${esc(l.produk)}</b><small>#${esc(l.item_id)} · ${esc(l.vendor)}</small><small>Exp ${esc(fmtDate(l.tgl_expired))} · ditarik ${esc(l.waktu_tarik||'-')}</small></div><div class="qty">Qty<b>${esc(qtyOf(l))}</b></div></article>`).join('');
   }else if(role==='admin'&&view==='all'){
     const rs=prods.filter(match).map(p=>{
       const dated=p.e.filter(i=>daysLeft(i.tgl_expired)!==null).sort((a,b)=>daysLeft(a.tgl_expired)-daysLeft(b.tgl_expired));
@@ -215,41 +272,51 @@ function render(){
     html=rs.slice(0,limit).map(({p,near,s})=>`<article class="item"><i class="dot ${s.k}"></i><div class="info"><b>${esc(p.produk)}</b><small>#${esc(p.item_id)} · ${esc(p.vendor)}</small><small>${p.e.length?`${p.e.length} tanggal di rak · terdekat ${esc(fmtDate(near?.tgl_expired))}`:'Belum ada di rak'}</small></div><span class="tag ${s.k}">${esc(s.t)}</span></article>`).join('')+(rs.length>limit?`<div style="grid-column:1/-1;text-align:center"><button class="btn ghost" data-more>Tampilkan lebih banyak (${rs.length-limit} lagi)</button></div>`:'');
     rows=rs;
   }else{
-    rows=(view==='pull'?inv.filter(due):inv).filter(match).map(i=>({i,s:status(i.tgl_expired)})).sort((a,b)=>a.s.n-b.s.n);
-    html=rows.map(({i,s})=>`<article class="item" data-k="${esc(key(i))}"><i class="dot ${s.k}"></i><div class="info"><b>${esc(i.produk)}</b><small>#${esc(i.item_id)} · ${esc(i.vendor)}</small><small>Exp ${esc(fmtDate(i.tgl_expired))}</small></div><span class="tag ${s.k}">${esc(s.t)}</span>${view==='pull'?`<div class="pull"><input type="number" inputmode="numeric" min="1" placeholder="Qty fisik" aria-label="Qty fisik ${esc(i.produk)}"><button class="btn danger" data-pull>Tarik</button></div>`:''}</article>`).join('');
+    rows=(view==='pull'?inv.filter(due):inv).filter(match).map(i=>({i,s:status(i.tgl_expired)}));
+    if(view==='input')rows.reverse();else rows.sort((a,b)=>a.s.n-b.s.n);
+    html=rows.map(({i,s})=>`<article class="item" data-k="${esc(key(i))}"><i class="dot ${s.k}"></i><div class="info"><b>${esc(i.produk)}</b><small>#${esc(i.item_id)} · ${esc(i.vendor)}</small><small>Exp ${esc(fmtDate(i.tgl_expired))}</small></div><span class="tag ${s.k}">${esc(s.t)}</span>${view==='pull'?`<div class="pull"><input type="number" inputmode="numeric" min="1" placeholder="Qty fisik" value="${esc(draft[key(i)]||'')}" aria-label="Qty fisik ${esc(i.produk)}"><button class="btn danger" data-pull>Tarik</button></div>`:''}</article>`).join('');
     rows=rows.map(r=>r.i);
   }
   $('#count').textContent=`${rows.length} ${view==='logs'?'laporan':'item'}`;
   L.innerHTML=html||`<div class="empty">${loadErr&&!inv.length&&!logs.length?'Gagal memuat data: '+esc(loadErr)+'. Tekan Sinkron untuk mencoba lagi.<br><br><button class="btn ghost" data-demo>Lihat tampilan dengan data contoh</button>':q?'Tidak ada hasil. Coba kata kunci lain.':view==='pull'?'Tidak ada barang yang perlu ditarik.'+(inv.some(i=>!parseDate(i.tgl_expired))?' '+inv.filter(i=>!parseDate(i.tgl_expired)).length+' barang belum punya tanggal expired, lengkapi tanggalnya lewat menu Input barang.':''):view==='logs'?'Belum ada barang yang ditarik.':role==='admin'?'Belum ada produk. Isi sheet Master lalu tekan Sinkron.':'Rak masih kosong. Tambahkan barang lewat formulir di atas.'}`;
+  afterRender(anim);
 }
 
 // ---- Navigasi
 document.querySelectorAll('.seg button').forEach(b=>b.onclick=async()=>{
   const r=b.dataset.role;if(r===role)return;
-  if(r==='admin'&&CFG.ADMIN_PIN&&sessionStorage.sf_pin!=='1'){
-    const v=await ask('Masuk sebagai Admin','Masukkan PIN admin.','Masuk',{input:true});
-    if(v!==CFG.ADMIN_PIN)return v&&toast('PIN salah');
-    sessionStorage.sf_pin='1';
+  if(r==='admin'&&!auth()&&!demo){
+    const c=await loginDialog();if(!c)return;
+    if(!c.u||!c.p)return toast('Isi user dan password');
+    try{await post({action:'LOGIN',au:c.u,ap:c.p})}
+    catch(e){return toast(e.message==='Failed to fetch'?'Tidak bisa terhubung. Cek internet.':e.message)}
+    sessionStorage.sf_auth=JSON.stringify(c);
   }
-  role=r;localStorage.sf_role=r;view=TABS[r][0][0];$('#q').value='';render();
+  if(r==='staff'){sessionStorage.removeItem('sf_auth');logs=[]}
+  role=r;localStorage.sf_role=r;view=TABS[r][0][0];animateNext=true;$('#q').value='';animateNext=true;render();if(r==='admin'&&!demo)load('auto');
 });
-$('#tabs').onclick=e=>{const b=e.target.closest('[data-v]');if(b){view=b.dataset.v;limit=60;render()}};
+$('#tabs').onclick=e=>{const b=e.target.closest('[data-v]');if(b){view=b.dataset.v;limit=60;animateNext=true;render()}};
 $('#refresh').onclick=()=>load();
 let deb;$('#q').oninput=()=>{clearTimeout(deb);limit=60;deb=setTimeout(render,150)};
 
 // ---- Tarik barang (Staf)
 $('#list').addEventListener('click',e=>{if(e.target.closest('[data-demo]'))loadDemo();if(e.target.closest('[data-more]')){limit+=60;render()}});
+$('#list').addEventListener('input',e=>{if(e.target.matches('.pull input'))draft[e.target.closest('.item').dataset.k]=e.target.value});
+$('#list').addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.matches('.pull input')){e.preventDefault();e.target.closest('.pull').querySelector('[data-pull]').click()}});
 $('#list').addEventListener('click',async e=>{
-  const btn=e.target.closest('[data-pull]');if(!btn||busy)return;
-  const card=btn.closest('.item'),input=card.querySelector('input'),item=inv.find(i=>key(i)===card.dataset.k);
+  const btn=e.target.closest('[data-pull]');if(!btn)return;
+  const card=btn.closest('.item');if(card.classList.contains('out'))return;
+  const input=card.querySelector('input'),k=card.dataset.k,item=inv.find(i=>key(i)===k);
   const qty=parseInt(input.value,10);
   if(!qty||qty<1){input.focus();return toast('Isi qty fisik minimal 1')}
   if(!await ask('Tarik barang?',`${qty} pcs ${item.produk} (exp ${fmtDate(item.tgl_expired)})`,'Tarik',{danger:true}))return;
-  busy=true;btn.disabled=true;btn.textContent='…';
-  try{await post({action:'PULL_ITEM',item_id:item.item_id,tgl_expired:item.tgl_expired,qty});
-    inv=inv.filter(i=>key(i)!==card.dataset.k);render();toast('Barang berhasil ditarik');load(true)}
-  catch(err){toast('Gagal menarik: '+err.message);btn.disabled=false;btn.textContent='Tarik'}
-  finally{busy=false}
+  card.classList.add('out');buzz();delete draft[k];
+  setTimeout(()=>{inv=inv.filter(i=>key(i)!==k);render()},220);
+  pending++;
+  try{const d=await post({action:'PULL_ITEM',item_id:item.item_id,tgl_expired:item.tgl_expired,qty});
+    pending--;if(!pending&&applyState(d))render();else if(!d.inventory&&!pending)load('auto');
+    toast(`Ditarik ${qty} pcs. Tercatat di laporan retur`)}
+  catch(err){pending--;draft[k]=String(qty);if(!inv.some(i=>key(i)===k))inv.push(item);render();toast('Gagal menarik: '+err.message)}
 });
 
 // ---- Input barang (Staf)
@@ -260,35 +327,63 @@ function lookup(){
   if(m){nm.value=m.produk;h.textContent='Vendor: '+(m.vendor||'Vendor Umum');h.className='good';return m}
   nm.value='';h.textContent='ID tidak terdaftar. Periksa lagi atau tambahkan ke sheet Master.';h.className='err';return null}
 $('#wId').oninput=()=>{clearTimeout(deb);deb=setTimeout(lookup,120)};
+$('#wExp').addEventListener('input',e=>{const d=e.target.value.replace(/\D/g,'').slice(0,8);e.target.value=d.slice(0,2)+(d.length>2?'-'+d.slice(2,4):'')+(d.length>4?'-'+d.slice(4):'')});
+$('#cal').onclick=()=>{const p=$('#wPick');try{p.showPicker()}catch(e){p.focus();p.click()}};
+$('#wPick').onchange=e=>{if(e.target.value){$('#wExp').value=e.target.value.split('-').reverse().join('-');$('#wExp').focus()}};
+$('#wId').addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();if(lookup()){$('#wExp').focus();$('#wExp').select()}else toast('ID tidak terdaftar')}});
+function readExp(){
+  const m=$('#wExp').value.trim().match(/^(\d{2})-(\d{2})-(\d{2}|\d{4})$/);if(!m)return null;
+  const d=m[1],mo=m[2],y=m[3].length===2?'20'+m[3]:m[3],t=new Date(+y,+mo-1,+d);
+  return t.getFullYear()===+y&&t.getMonth()===+mo-1&&t.getDate()===+d?`${d}-${mo}-${y}`:null}
 $('#form').onsubmit=async e=>{
-  e.preventDefault();const m=lookup(),exp=$('#wExp').value;
+  e.preventDefault();const m=lookup(),tgl=readExp();
   if(!m){$('#wId').focus();return toast('Isi ID barang yang terdaftar')}
-  if(!exp){$('#wExp').focus();return toast('Pilih tanggal expired')}
-  const tgl=exp.split('-').reverse().join('-');
+  if(!tgl){$('#wExp').focus();return toast('Tanggal belum benar. Contoh: 150327 atau 15032027')}
   if(inv.some(i=>String(i.item_id).trim()===String(m.item_id).trim()&&String(i.tgl_expired).trim()===tgl))return toast('Barang dengan tanggal expired ini sudah ada di rak');
   if(daysLeft(tgl)<0&&!await ask('Tanggal sudah lewat',`${fmtDate(tgl)} sudah lewat. Tetap simpan?`,'Tetap simpan'))return;
-  const b=$('#save');b.disabled=true;b.textContent='Menyimpan…';
-  try{await post({action:'ADD',item_id:m.item_id,produk:m.produk,vendor:m.vendor||'Vendor Umum',tgl_expired:tgl});
-    toast('Barang disimpan ke rak');e.target.reset();$('#hint').textContent='';$('#wId').focus();await load(true)}
-  catch(err){toast('Gagal menyimpan: '+err.message)}
-  finally{b.disabled=false;b.textContent='Simpan ke rak'}
+  const item={item_id:m.item_id,produk:m.produk,vendor:m.vendor||'Vendor Umum',tgl_expired:tgl};
+  inv.push(item);flashKey=key(item);render();buzz();          // tampil langsung, kirim di latar belakang
+  $('#wId').value='';$('#wNama').value='';$('#hint').textContent='';if(!$('#keepDate').checked)$('#wExp').value='';
+  $('#wId').focus();
+  const sb=$('#save');sb.classList.add('saved');sb.textContent='Tersimpan ✓';clearTimeout(sb._t);sb._t=setTimeout(()=>{sb.classList.remove('saved');sb.textContent='Simpan ke rak'},900);
+  pending++;
+  try{const d=await post({action:'ADD',...item});pending--;if(!pending&&applyState(d))render()}
+  catch(err){pending--;inv=inv.filter(i=>i!==item);render();toast('Gagal menyimpan '+item.produk+': '+err.message)}
 };
 
 // ---- Laporan retur (Admin)
 $('#export').onclick=async()=>{
+  const btn=$('#export');btn.disabled=true;btn.textContent='Menyiapkan…';
+  await load('auto');                       // ambil data retur terbaru dulu
+  btn.disabled=false;btn.textContent='Ekspor Excel';
   if(!logs.length)return toast('Belum ada laporan untuk diekspor');
-  const ws=XLSX.utils.json_to_sheet(logs.map(l=>({ID:l.item_id,Produk:l.produk,Qty:qtyOf(l),Vendor:l.vendor,Expired:l.tgl_expired,'Waktu tarik':l.waktu_tarik})));
-  ws['!cols']=[{wch:12},{wch:36},{wch:8},{wch:22},{wch:16},{wch:20}];
-  const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,ws,'Laporan');
+  const rows=[...logs].sort((a,b)=>String(a.vendor).localeCompare(String(b.vendor))||String(a.produk).localeCompare(String(b.produk)));
+  const serial=t=>{const d=parseDate(t);return d?Math.round((Date.UTC(d.getFullYear(),d.getMonth(),d.getDate())-Date.UTC(1899,11,30))/864e5):String(t||'')};
+  const total=rows.reduce((n,l)=>n+(Number(qtyOf(l))||0),0);
+  const aoa=[['No','ID Barang','Nama Produk','Nama Vendor','Qty Tarik','Tanggal Expired'],
+    ...rows.map((l,i)=>[i+1,String(l.item_id),l.produk,l.vendor,Number(qtyOf(l))||0,serial(l.tgl_expired)]),
+    ['','','','TOTAL',total,'']];
+  const ws=XLSX.utils.aoa_to_sheet(aoa);
+  for(let r=1;r<=rows.length;r++){const c=ws[XLSX.utils.encode_cell({r,c:5})];if(c&&c.t==='n')c.z='dd-mm-yyyy'}
+  ws['!cols']=[{wch:5},{wch:14},{wch:46},{wch:34},{wch:11},{wch:17}];
+  const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,ws,'Laporan Retur');
   XLSX.writeFile(wb,`Laporan_Retur_${new Date().toISOString().slice(0,10)}.xlsx`);
   if(await ask('Kosongkan laporan?','File Excel sudah diunduh. Hapus laporan dari server agar periode berikutnya mulai bersih?','Hapus laporan',{danger:true})){
-    try{await post({action:'CLEAR_LOGS'});toast('Laporan dikosongkan');load(true)}catch(e){toast('Gagal menghapus: '+e.message)}
+    try{const d=await post({action:'CLEAR_LOGS'});if(!applyState(d))await load('auto');else render();toast('Laporan dikosongkan')}
+    catch(e){toast('Gagal menghapus: '+e.message)}
   }
 };
 
+// Admin: laporan retur otomatis diperbarui tiap 20 detik dan saat aplikasi dibuka kembali.
+setInterval(()=>{if(role==='admin'&&!demo&&!document.hidden&&!$('#dlg').open)load('auto')},20000);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&role==='admin'&&!demo)load('auto')});
+
+window.addEventListener('beforeunload',e=>{if(pending>0){e.preventDefault();e.returnValue=''}});
+
 // Tampilkan cache dulu, lalu sinkron.
-try{const c=JSON.parse(localStorage.sf_cache||'null');if(c){inv=c.inv||[];logs=c.logs||[];(c.master||[]).forEach(m=>master.set(String(m.item_id).trim().toLowerCase(),m));loaded=true}}catch(e){}
+try{const c=JSON.parse(localStorage.sf_cache||'null');if(c&&c.u===CFG.API_URL){inv=c.inv||[];logs=c.logs||[];(c.master||[]).forEach(m=>master.set(String(m.item_id).trim().toLowerCase(),m));loaded=true}}catch(e){}
 render();load(true);
+if('serviceWorker' in navigator&&location.protocol.indexOf('http')===0)navigator.serviceWorker.register('sw.js').catch(()=>{});
 </script>
 </body>
 </html>
